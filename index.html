@@ -11,8 +11,8 @@
     <title>Tombola Italiana Multiplayer</title>
 
     <!-- ICONE APP & PWA -->
-    <link id="app-favicon" rel="icon" type="image/png" href="">
-    <link id="app-apple-icon" rel="apple-touch-icon" href="">
+    <link id="app-favicon" rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='96' fill='%234c0519'/%3E%3Crect x='22' y='22' width='468' height='468' rx='84' fill='none' stroke='%23e2e8f0' stroke-width='14'/%3E%3Ccircle cx='256' cy='235' r='108' fill='%23dc2626'/%3E%3Ccircle cx='256' cy='235' r='78' fill='none' stroke='%23f8fafc' stroke-width='8'/%3E%3Ctext x='256' y='262' font-family='Arial, sans-serif' font-size='84' font-weight='900' fill='%23ffffff' text-anchor='middle'%3E43%3C/text%3E%3Ctext x='256' y='400' font-family='Arial, sans-serif' font-size='38' font-weight='800' fill='%23f1f5f9' text-anchor='middle'%3ETOMBOLA%3C/text%3E%3Ctext x='256' y='442' font-family='Arial, sans-serif' font-size='38' font-weight='800' fill='%23f1f5f9' text-anchor='middle'%3EITALIANA%3C/text%3E%3C/svg%3E">
+    <link id="app-apple-icon" rel="apple-touch-icon" sizes="180x180" href="">
     <link id="app-manifest" rel="manifest" href="">
 
     <!-- TAILWIND CSS -->
@@ -127,19 +127,27 @@
             </div>
 
             <!-- STATS GIOCATORE CORRENTE -->
-            <div id="top-player-info" class="hidden flex items-center gap-3 bg-slate-900/90 px-3 py-1.5 rounded-xl border border-slate-700">
-                <div class="flex items-center gap-2">
-                    <i class="fa-solid fa-user text-amber-400 text-xs"></i>
-                    <span id="player-name-tag" class="font-semibold text-xs">Giocatore</span>
-                </div>
-                <div class="h-4 w-px bg-slate-700"></div>
-                <div class="flex items-center gap-1.5 text-emerald-400 font-bold text-xs">
-                    <i class="fa-solid fa-wallet"></i>
-                    <span id="player-balance-tag">0 €</span>
-                </div>
-                <button onclick="tombolaApp.rechargeBalance()" title="Ricarica Gruzzolo" class="text-xs bg-emerald-600/30 hover:bg-emerald-600/50 text-emerald-300 px-2 py-0.5 rounded transition border border-emerald-500/30">
-                    <i class="fa-solid fa-plus"></i>
+            <div class="flex items-center gap-2">
+                <!-- PULSANTE SCHERMO SEMPRE ACCESO (WAKE LOCK) -->
+                <button onclick="tombolaApp.toggleWakeLock()" id="btn-wake-lock" title="Mantieni lo schermo sempre acceso" class="flex items-center gap-1.5 text-xs bg-slate-900/90 hover:bg-slate-800 text-slate-300 px-2.5 py-1.5 rounded-xl border border-slate-700 transition">
+                    <i class="fa-solid fa-sun text-slate-400"></i>
+                    <span id="wake-lock-label" class="hidden sm:inline font-semibold">Schermo OFF</span>
                 </button>
+
+                <div id="top-player-info" class="hidden flex items-center gap-3 bg-slate-900/90 px-3 py-1.5 rounded-xl border border-slate-700">
+                    <div class="flex items-center gap-2">
+                        <i class="fa-solid fa-user text-amber-400 text-xs"></i>
+                        <span id="player-name-tag" class="font-semibold text-xs">Giocatore</span>
+                    </div>
+                    <div class="h-4 w-px bg-slate-700"></div>
+                    <div class="flex items-center gap-1.5 text-emerald-400 font-bold text-xs">
+                        <i class="fa-solid fa-wallet"></i>
+                        <span id="player-balance-tag">0 €</span>
+                    </div>
+                    <button onclick="tombolaApp.rechargeBalance()" title="Ricarica Gruzzolo" class="text-xs bg-emerald-600/30 hover:bg-emerald-600/50 text-emerald-300 px-2 py-0.5 rounded transition border border-emerald-500/30">
+                        <i class="fa-solid fa-plus"></i>
+                    </button>
+                </div>
             </div>
         </div>
     </header>
@@ -602,6 +610,8 @@
                 this.autoIntervalId = null;
                 this.autoSpeed = 5000;
                 this.notifiedAutoPrizes = new Set();
+                this.wakeLock = null;
+                this.wakeLockDesired = false;
 
                 this.roomData = {
                     extractedNumbers: [],
@@ -614,74 +624,76 @@
                 };
 
                 this.renderTabelloneGrid();
+                this.initWakeLockListener();
             }
 
-            showModal({ title = "Avviso", text = "", icon = "fa-circle-info", isPrompt = false, isConfirm = false, defaultVal = "10" }) {
-                return new Promise((resolve) => {
-                    const modal = document.getElementById('custom-modal');
-                    const titleEl = document.getElementById('custom-modal-title');
-                    const textEl = document.getElementById('custom-modal-text');
-                    const iconEl = document.getElementById('custom-modal-icon');
-                    const inputEl = document.getElementById('custom-modal-input');
-                    const btnConfirm = document.getElementById('custom-modal-confirm');
-                    const btnCancel = document.getElementById('custom-modal-cancel');
-
-                    titleEl.innerText = title;
-                    textEl.innerText = text;
-                    iconEl.innerHTML = `<i class="fa-solid ${icon}"></i>`;
-
-                    if (isPrompt) {
-                        inputEl.classList.remove('hidden');
-                        inputEl.value = defaultVal;
-                        btnCancel.classList.remove('hidden');
-                    } else if (isConfirm) {
-                        inputEl.classList.add('hidden');
-                        btnCancel.classList.remove('hidden');
-                    } else {
-                        inputEl.classList.add('hidden');
-                        btnCancel.classList.add('hidden');
+            // Gestione modalità Schermo Sempre Acceso (Screen Wake Lock API)
+            initWakeLockListener() {
+                document.addEventListener('visibilitychange', () => {
+                    if (document.visibilityState === 'visible' && this.wakeLockDesired) {
+                        this.requestWakeLock();
                     }
-
-                    modal.classList.remove('hidden');
-
-                    const cleanup = () => {
-                        modal.classList.add('hidden');
-                        btnConfirm.onclick = null;
-                        btnCancel.onclick = null;
-                    };
-
-                    btnConfirm.onclick = () => {
-                        const val = isPrompt ? inputEl.value : true;
-                        cleanup();
-                        resolve(val);
-                    };
-
-                    btnCancel.onclick = () => {
-                        cleanup();
-                        resolve(null);
-                    };
                 });
             }
 
-            setLobbyMode(mode) {
-                const btnCreate = document.getElementById('btn-mode-create');
-                const btnJoin = document.getElementById('btn-mode-join');
-                const groupRoomCode = document.getElementById('group-room-code');
-                const groupBudget = document.getElementById('group-initial-budget');
-                const btnSubmit = document.getElementById('btn-lobby-action');
+            async requestWakeLock() {
+                if (!('wakeLock' in navigator)) {
+                    this.updateWakeLockUI(false, false);
+                    return false;
+                }
+                try {
+                    this.wakeLock = await navigator.wakeLock.request('screen');
+                    this.wakeLock.addEventListener('release', () => {
+                        this.updateWakeLockUI(false, true);
+                    });
+                    this.updateWakeLockUI(true, true);
+                    return true;
+                } catch (err) {
+                    console.warn("Wake Lock non disponibile:", err);
+                    this.updateWakeLockUI(false, true);
+                    return false;
+                }
+            }
 
-                if (mode === 'create') {
-                    btnCreate.className = "py-2.5 text-sm font-semibold rounded-xl border border-red-500/50 bg-red-600/20 text-red-300 hover:bg-red-600 hover:text-white transition";
-                    btnJoin.className = "py-2.5 text-sm font-semibold rounded-xl border border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white transition";
-                    groupRoomCode.classList.add('hidden');
-                    groupBudget.classList.remove('hidden');
-                    btnSubmit.innerText = "Crea Nuova Stanza";
+            async releaseWakeLock() {
+                if (this.wakeLock) {
+                    try {
+                        await this.wakeLock.release();
+                    } catch (e) {}
+                    this.wakeLock = null;
+                }
+                this.updateWakeLockUI(false, true);
+            }
+
+            async toggleWakeLock() {
+                if (!('wakeLock' in navigator)) {
+                    await this.showModal({
+                        title: "Non Supportato",
+                        text: "Il tuo browser non supporta la funzione schermo sempre acceso.",
+                        icon: "fa-mobile-screen"
+                    });
+                    return;
+                }
+                if (this.wakeLockDesired) {
+                    this.wakeLockDesired = false;
+                    await this.releaseWakeLock();
                 } else {
-                    btnJoin.className = "py-2.5 text-sm font-semibold rounded-xl border border-red-500/50 bg-red-600/20 text-red-300 hover:bg-red-600 hover:text-white transition";
-                    btnCreate.className = "py-2.5 text-sm font-semibold rounded-xl border border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white transition";
-                    groupRoomCode.classList.remove('hidden');
-                    groupBudget.classList.add('hidden');
-                    btnSubmit.innerText = "Entra Nella Stanza";
+                    this.wakeLockDesired = true;
+                    await this.requestWakeLock();
+                }
+            }
+
+            updateWakeLockUI(isActive, isSupported) {
+                const btn = document.getElementById('btn-wake-lock');
+                const label = document.getElementById('wake-lock-label');
+                if (!btn) return;
+
+                if (isActive) {
+                    btn.className = "flex items-center gap-1.5 text-xs bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 px-2.5 py-1.5 rounded-xl border border-amber-500/50 transition";
+                    btn.innerHTML = `<i class="fa-solid fa-sun text-amber-400"></i><span id="wake-lock-label" class="hidden sm:inline font-semibold">Schermo ON</span>`;
+                } else {
+                    btn.className = "flex items-center gap-1.5 text-xs bg-slate-900/90 hover:bg-slate-800 text-slate-300 px-2.5 py-1.5 rounded-xl border border-slate-700 transition";
+                    btn.innerHTML = `<i class="fa-solid fa-sun text-slate-400"></i><span id="wake-lock-label" class="hidden sm:inline font-semibold">Schermo OFF</span>`;
                 }
             }
 
@@ -788,86 +800,9 @@
                 this.renderPrizeList();
                 this.renderPlayersListUI();
                 this.updateLastFiveUI();
-            }
-
-            setupLocalBroadcastHost() {
-                this.isLocalMode = true;
-                if ('BroadcastChannel' in window) {
-                    this.bc = new BroadcastChannel(`tombola-room-${this.roomId}`);
-                    this.bc.onmessage = (ev) => {
-                        const msg = ev.data;
-                        if (!msg) return;
-                        if (msg.type === 'JOIN_REQUEST') {
-                            this.roomData.pendingRequests[msg.userId] = { name: msg.name, timestamp: Date.now() };
-                            this.roomData.players[msg.userId] = {
-                                name: msg.name,
-                                balance: this.roomData.initialBudget,
-                                status: 'pending'
-                            };
-                            this.renderPendingRequestsUI(this.roomData.pendingRequests);
-                        } else if (msg.type === 'UPDATE_POT_AND_PLAYER') {
-                            if (this.roomData.players[msg.userId]) {
-                                this.roomData.players[msg.userId].balance = msg.balance;
-                            }
-                            if (msg.potAddition) {
-                                this.roomData.totalPot = (this.roomData.totalPot || 0) + msg.potAddition;
-                            }
-                            this.broadcastState();
-                        } else if (msg.type === 'CLAIM_PRIZE') {
-                            if (!this.roomData.prizesWon[msg.prizeId]) {
-                                this.roomData.prizesWon[msg.prizeId] = {
-                                    userId: msg.userId,
-                                    playerName: msg.playerName,
-                                    amount: msg.amount
-                                };
-                                if (this.roomData.players[msg.userId]) {
-                                    this.roomData.players[msg.userId].balance += msg.amount;
-                                }
-                                this.stopAutoDraw();
-                                this.broadcastState();
-                            }
-                        }
-                    };
-                }
-                this.enterHostGameScreen();
-            }
-
-            handleHostMessage(conn, msg) {
-                if (msg.type === 'JOIN_REQUEST') {
-                    const { userId, name } = msg;
-                    this.connections[userId] = conn;
-                    
-                    this.roomData.pendingRequests[userId] = { name, timestamp: Date.now() };
-                    this.roomData.players[userId] = {
-                        name,
-                        balance: this.roomData.initialBudget,
-                        status: 'pending'
-                    };
-
-                    this.renderPendingRequestsUI(this.roomData.pendingRequests);
-                } 
-                else if (msg.type === 'UPDATE_POT_AND_PLAYER') {
-                    const { userId, balance, potAddition } = msg;
-                    if (this.roomData.players[userId]) {
-                        this.roomData.players[userId].balance = balance;
-                    }
-                    if (potAddition) {
-                        this.roomData.totalPot = (this.roomData.totalPot || 0) + potAddition;
-                    }
-                    this.broadcastState();
-                }
-                else if (msg.type === 'CLAIM_PRIZE') {
-                    const { userId, playerName, prizeId, amount } = msg;
-                    if (!this.roomData.prizesWon[prizeId]) {
-                        this.roomData.prizesWon[prizeId] = { userId, playerName, amount };
-                        if (this.roomData.players[userId]) {
-                            this.roomData.players[userId].balance += amount;
-                        }
-                        // Blocca l'estrazione automatica quando viene reclamato qualsiasi premio o la tombola
-                        this.stopAutoDraw();
-                        playPrizeFanfare(prizeId === 'tombola');
-                        this.broadcastState();
-                    }
+                if (!this.wakeLockDesired && 'wakeLock' in navigator) {
+                    this.wakeLockDesired = true;
+                    this.requestWakeLock();
                 }
             }
 
@@ -980,6 +915,10 @@
                     document.getElementById('screen-lobby').classList.add('hidden');
                     document.getElementById('screen-game').classList.remove('hidden');
                     this.applySyncedState(this.roomData);
+                    if (!this.wakeLockDesired && 'wakeLock' in navigator) {
+                        this.wakeLockDesired = true;
+                        this.requestWakeLock();
+                    }
                 } 
                 else if (msg.type === 'REJECTED' && (!msg.targetUserId || msg.targetUserId === this.userId)) {
                     await this.showModal({ title: "Accesso Rifiutato", text: "L'Host non ha accettato la tua richiesta di ingresso.", icon: "fa-ban" });
@@ -1965,7 +1904,7 @@
                 const manifestObj = {
                     name: 'Tombola Italiana Multiplayer',
                     short_name: 'Tombola 43',
-                    start_url: window.location.href,
+                    start_url: window.location.origin + window.location.pathname,
                     scope: window.location.origin + '/',
                     display: 'standalone',
                     background_color: '#4c0519',
@@ -1986,10 +1925,10 @@
                     ]
                 };
 
-                const manifestDataUrl = 'data:application/manifest+json;charset=utf-8,' + encodeURIComponent(JSON.stringify(manifestObj));
+                const manifestBlob = new Blob([JSON.stringify(manifestObj)], { type: 'application/manifest+json' });
+                const manifestUrl = URL.createObjectURL(manifestBlob);
                 const manifestLink = document.getElementById('app-manifest');
-                if (manifestLink) manifestLink.href = manifestDataUrl;
-
+                if (manifestLink) manifestLink.href = manifestUrl;
                 // Registra un Service Worker leggero per abilitare "Installa app" su Android Chrome
                 if ('serviceWorker' in navigator && window.location.protocol === 'https:') {
                     const swCode = `
