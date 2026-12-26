@@ -863,6 +863,56 @@
                 }
             }
 
+            setupLocalBroadcastHost() {
+                this.isLocalMode = true;
+                if ('BroadcastChannel' in window) {
+                    this.bc = new BroadcastChannel(`tombola-room-${this.roomId}`);
+                    this.bc.onmessage = (ev) => {
+                        if (ev.data) {
+                            this.handleHostMessage(null, ev.data);
+                        }
+                    };
+                }
+                this.enterHostGameScreen();
+            }
+
+            handleHostMessage(conn, msg) {
+                if (msg.type === 'JOIN_REQUEST') {
+                    const { userId, name } = msg;
+                    if (conn) this.connections[userId] = conn;
+
+                    this.roomData.pendingRequests[userId] = { name, timestamp: Date.now() };
+                    this.roomData.players[userId] = {
+                        name,
+                        balance: this.roomData.initialBudget,
+                        status: 'pending'
+                    };
+
+                    this.renderPendingRequestsUI(this.roomData.pendingRequests);
+                } 
+                else if (msg.type === 'UPDATE_POT_AND_PLAYER') {
+                    const { userId, balance, potAddition } = msg;
+                    if (this.roomData.players[userId]) {
+                        this.roomData.players[userId].balance = balance;
+                    }
+                    if (potAddition) {
+                        this.roomData.totalPot = (this.roomData.totalPot || 0) + potAddition;
+                    }
+                    this.broadcastState();
+                }
+                else if (msg.type === 'CLAIM_PRIZE') {
+                    const { userId, playerName, prizeId, amount } = msg;
+                    if (!this.roomData.prizesWon[prizeId]) {
+                        this.roomData.prizesWon[prizeId] = { userId, playerName, amount };
+                        if (this.roomData.players[userId]) {
+                            this.roomData.players[userId].balance += amount;
+                        }
+                        this.stopAutoDraw();
+                        this.broadcastState();
+                    }
+                }
+            }
+
             enterHostGameScreen() {
                 this.setupTopBar();
                 document.getElementById('screen-lobby').classList.add('hidden');
@@ -898,22 +948,23 @@
 
                     this.peer.on('open', () => {
                         const hostPeerId = `tombola-ita-${this.roomId}`;
+                        const btnSubmit = document.getElementById('btn-lobby-action');
+                        btnSubmit.innerText = "Cerco stanza online...";
                         this.hostConn = this.peer.connect(hostPeerId, { reliable: true });
 
                         const connTimeout = setTimeout(async () => {
                             if (!this.hostConn || !this.hostConn.open) {
                                 await this.showModal({ 
                                     title: "Stanza Non Trovata", 
-                                    text: `Nessuna stanza attiva trovata con il codice "${this.roomId}". Verifica il codice con l'Host!`, 
+                                    text: `Nessuna stanza attiva trovata con il codice "${this.roomId}". Verifica il codice con l'Host e assicurati che l'Host abbia la schermata aperta!`, 
                                     icon: "fa-circle-xmark" 
                                 });
                                 this.resetJoinButton();
                             }
-                        }, 7000);
+                        }, 15000);
 
                         this.hostConn.on('open', () => {
                             clearTimeout(connTimeout);
-                            const btnSubmit = document.getElementById('btn-lobby-action');
                             btnSubmit.innerText = "In attesa di approvazione dell'Host...";
 
                             this.hostConn.send({
@@ -933,111 +984,105 @@
                         });
                     });
 
-                    this.peer.on('error', () => {
-                        this.setupLocalBroadcastGuest();
+                    this.peer.on('error', async (err) => {
+                        if (err && err.type === 'peer-unavailable') {
+                            await this.showModal({
+                                title: "Stanza Non Trovata",
+                                text: `La stanza "${this.roomId}" non è raggiungibile. Controlla il codice oppure chiedi all'Host di restare nella schermata di gioco.`,
+                                icon: "fa-circle-xmark"
+                            });
+                            this.resetJoinButton();
+                        } else {
+                            this.setupLocalBroadcastGuest();
+                        }
                     });
                 } catch (e) {
-                    console.warn("WebSocket non consentito, passo a BroadcastChannel per ospite:", e);
+                    console.warn("Errore PeerJS Guest, passo a BroadcastChannel:", e);
                     this.setupLocalBroadcastGuest();
                 }
             }
 
-            resetJoinButton() {
-                const btnSubmit = document.getElementById('btn-lobby-action');
-                btnSubmit.disabled = false;
-                btnSubmit.innerText = "Entra Nella Stanza";
-                btnSubmit.classList.remove('opacity-75');
-                if (this.peer) {
-                    this.peer.destroy();
-                    this.peer = null;
-                }
-            }
-
             setupLocalBroadcastGuest() {
-                this.isLocalMode = true;
                 if ('BroadcastChannel' in window) {
                     this.bc = new BroadcastChannel(`tombola-room-${this.roomId}`);
-                    const btnSubmit = document.getElementById('btn-lobby-action');
-                    btnSubmit.innerText = "In attesa di approvazione dell'Host...";
-
                     this.bc.onmessage = async (ev) => {
                         if (ev.data) {
                             await this.handleGuestIncomingMessage(ev.data);
                         }
                     };
-
                     this.bc.postMessage({
                         type: 'JOIN_REQUEST',
                         userId: this.userId,
                         name: this.playerName
                     });
+                } else {
+                    this.showModal({
+                        title: "Errore di Rete",
+                        text: "Impossibile connettersi alla stanza. Verifica la connessione internet.",
+                        icon: "fa-triangle-exclamation"
+                    });
+                    this.resetJoinButton();
+                }
+            }
+
+            resetJoinButton() {
+                const btnSubmit = document.getElementById('btn-lobby-action');
+                if (btnSubmit) {
+                    btnSubmit.disabled = false;
+                    btnSubmit.innerText = "Entra Nella Stanza";
+                    btnSubmit.classList.remove('opacity-75');
                 }
             }
 
             async handleGuestIncomingMessage(msg) {
-                if (msg.type === 'APPROVED' && (!msg.targetUserId || msg.targetUserId === this.userId)) {
+                if (msg.type === 'JOIN_APPROVED') {
+                    if (msg.targetUserId && msg.targetUserId !== this.userId) return;
                     this.roomData = msg.roomData;
-                    this.initialBudget = Number(this.roomData.initialBudget) || 10;
-                    this.ticketCost = Number(this.roomData.ticketCost) || 0.5;
-                    this.balance = this.initialBudget;
+                    this.initialBudget = this.roomData.initialBudget;
+                    this.ticketCost = this.roomData.ticketCost;
+                    this.balance = this.roomData.players[this.userId]?.balance ?? this.initialBudget;
+                    this.extractedNumbers = this.roomData.extractedNumbers || [];
 
                     this.setupTopBar();
                     document.getElementById('screen-lobby').classList.add('hidden');
                     document.getElementById('screen-game').classList.remove('hidden');
-                    this.applySyncedState(this.roomData);
+                    this.renderPrizeList();
+                    this.renderPlayersListUI();
+                    this.updateTabelloneUI();
+                    this.updateLastFiveUI();
                     if (!this.wakeLockDesired && 'wakeLock' in navigator) {
                         this.wakeLockDesired = true;
                         this.requestWakeLock();
                     }
-                } 
-                else if (msg.type === 'REJECTED' && (!msg.targetUserId || msg.targetUserId === this.userId)) {
-                    await this.showModal({ title: "Accesso Rifiutato", text: "L'Host non ha accettato la tua richiesta di ingresso.", icon: "fa-ban" });
-                    location.reload();
-                }
-                else if (msg.type === 'SYNC_STATE') {
-                    this.applySyncedState(msg.roomData);
-                }
-                else if (msg.type === 'NEW_GAME_RESET') {
+                } else if (msg.type === 'JOIN_REJECTED') {
+                    if (msg.targetUserId && msg.targetUserId !== this.userId) return;
+                    await this.showModal({
+                        title: "Accesso Rifiutato",
+                        text: "L'Host ha rifiutato la tua richiesta di accesso alla stanza.",
+                        icon: "fa-ban"
+                    });
+                    this.resetJoinButton();
+                } else if (msg.type === 'SYNC_STATE') {
+                    const prevLen = this.extractedNumbers.length;
+                    this.roomData = msg.roomData;
+                    this.extractedNumbers = this.roomData.extractedNumbers || [];
+                    if (this.roomData.players[this.userId]) {
+                        this.balance = this.roomData.players[this.userId].balance;
+                        document.getElementById('player-balance-tag').innerText = formatMoney(this.balance);
+                    }
+                    this.renderPrizeList();
+                    this.renderPlayersListUI();
+                    this.updateTabelloneUI();
+                    this.updateLastFiveUI();
+
+                    if (this.extractedNumbers.length > prevLen) {
+                        const lastNum = this.extractedNumbers[this.extractedNumbers.length - 1];
+                        this.updateBallDisplay(lastNum);
+                        this.checkAutoMarkMyTickets();
+                        if (this.speechEnabled) this.speakNumber(lastNum);
+                    }
+                } else if (msg.type === 'NEW_GAME_RESET') {
                     this.resetLocalGameForNewMatch(msg.roomData);
-                }
-            }
-
-            applySyncedState(data) {
-                const prevPrizesCount = Object.keys(this.roomData.prizesWon || {}).length;
-                this.roomData = data;
-                if (data.ticketCost !== undefined) {
-                    this.ticketCost = Number(data.ticketCost);
-                    document.getElementById('display-ticket-cost').innerText = formatMoney(this.ticketCost);
-                }
-
-                const prevLen = this.extractedNumbers.length;
-                this.extractedNumbers = data.extractedNumbers || [];
-                
-                this.updateTabelloneUI();
-                this.updateLastFiveUI();
-                this.checkAutoMarkMyTickets();
-                this.renderPrizeList();
-                this.renderPlayersListUI();
-
-                // Se un altro giocatore ha appena ritirato un premio, riproduce il suono festoso
-                const currentPrizes = data.prizesWon || {};
-                const currentPrizesKeys = Object.keys(currentPrizes);
-                if (currentPrizesKeys.length > prevPrizesCount) {
-                    const lastPrizeKey = currentPrizesKeys[currentPrizesKeys.length - 1];
-                    const lastPrize = currentPrizes[lastPrizeKey];
-                    if (lastPrize && lastPrize.userId !== this.userId) {
-                        playPrizeFanfare(lastPrizeKey === 'tombola');
-                    }
-                }
-
-                if (this.extractedNumbers.length > 0) {
-                    const last = this.extractedNumbers[this.extractedNumbers.length - 1];
-                    this.updateBallDisplay(last);
-                    if (this.extractedNumbers.length > prevLen && this.speechEnabled) {
-                        this.speakNumber(last);
-                    }
-                } else {
-                    this.updateBallDisplay(null);
                 }
             }
 
@@ -1045,6 +1090,7 @@
                 const banner = document.getElementById('host-approval-banner');
                 const list = document.getElementById('pending-requests-list');
                 const keys = Object.keys(requests || {});
+                if (!banner || !list) return;
 
                 if (keys.length === 0) {
                     banner.classList.add('hidden');
@@ -1054,122 +1100,58 @@
 
                 banner.classList.remove('hidden');
                 list.innerHTML = "";
-
                 keys.forEach(uid => {
                     const req = requests[uid];
-                    const item = document.createElement('div');
-                    item.className = "flex items-center justify-between bg-amber-900/40 p-2.5 rounded-xl border border-amber-500/30";
-                    item.innerHTML = `
-                        <div class="flex items-center gap-2">
-                            <i class="fa-solid fa-user-plus text-amber-300"></i>
-                            <span class="font-bold text-white text-sm">${req.name || 'Giocatore'}</span>
-                        </div>
-                        <div class="flex items-center gap-2">
-                            <button onclick="tombolaApp.approvePlayer('${uid}', '${req.name}')" class="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-lg transition shadow-md">
-                                Accetta
-                            </button>
-                            <button onclick="tombolaApp.rejectPlayer('${uid}')" class="px-3 py-1 bg-red-600 hover:bg-red-500 text-white font-bold text-xs rounded-lg transition shadow-md">
-                                Rifiuta
-                            </button>
+                    const row = document.createElement('div');
+                    row.className = "flex items-center justify-between bg-slate-900/90 px-3 py-2 rounded-xl border border-amber-500/40";
+                    row.innerHTML = `
+                        <span class="font-bold text-sm text-white">${req.name}</span>
+                        <div class="flex gap-2">
+                            <button onclick="tombolaApp.approveGuest('${uid}')" class="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg transition">Accetta</button>
+                            <button onclick="tombolaApp.rejectGuest('${uid}')" class="px-3 py-1 bg-red-600/80 hover:bg-red-500 text-white text-xs font-bold rounded-lg transition">Rifiuta</button>
                         </div>
                     `;
-                    list.appendChild(item);
+                    list.appendChild(row);
                 });
             }
 
-            approvePlayer(uid, name) {
-                if (!this.roomId || !this.isHost) return;
-                
+            approveGuest(uid) {
+                if (!this.roomData.players[uid]) return;
+                this.roomData.players[uid].status = 'approved';
                 delete this.roomData.pendingRequests[uid];
-                if (this.roomData.players[uid]) {
-                    this.roomData.players[uid].status = 'approved';
-                }
-
                 this.renderPendingRequestsUI(this.roomData.pendingRequests);
-                
+
                 const conn = this.connections[uid];
                 if (conn && conn.open) {
-                    conn.send({ type: 'APPROVED', roomData: this.roomData });
+                    conn.send({ type: 'JOIN_APPROVED', targetUserId: uid, roomData: this.roomData });
                 }
                 if (this.bc) {
-                    this.bc.postMessage({ type: 'APPROVED', targetUserId: uid, roomData: this.roomData });
+                    this.bc.postMessage({ type: 'JOIN_APPROVED', targetUserId: uid, roomData: this.roomData });
                 }
-
                 this.broadcastState();
             }
 
-            rejectPlayer(uid) {
-                if (!this.roomId || !this.isHost) return;
-                
-                delete this.roomData.pendingRequests[uid];
+            rejectGuest(uid) {
                 delete this.roomData.players[uid];
-
+                delete this.roomData.pendingRequests[uid];
                 this.renderPendingRequestsUI(this.roomData.pendingRequests);
 
                 const conn = this.connections[uid];
                 if (conn && conn.open) {
-                    conn.send({ type: 'REJECTED' });
-                    setTimeout(() => conn.close(), 500);
+                    conn.send({ type: 'JOIN_REJECTED', targetUserId: uid });
                 }
                 if (this.bc) {
-                    this.bc.postMessage({ type: 'REJECTED', targetUserId: uid });
+                    this.bc.postMessage({ type: 'JOIN_REJECTED', targetUserId: uid });
                 }
-                delete this.connections[uid];
             }
 
             simulateGuestJoin() {
-                const guestName = "Ospite " + Math.floor(Math.random() * 90 + 10);
-                const guestUid = 'guest-' + Math.random().toString(36).substring(2, 7);
-
-                this.roomData.pendingRequests[guestUid] = { name: guestName, timestamp: Date.now() };
-                this.roomData.players[guestUid] = { name: guestName, balance: this.initialBudget, status: 'pending' };
-                this.renderPendingRequestsUI(this.roomData.pendingRequests);
-            }
-
-            renderPrizeList() {
-                const container = document.getElementById('prize-list-container');
-                const potDisplay = document.getElementById('display-total-pot');
-                const pot = this.roomData.totalPot || 0;
-
-                if (potDisplay) potDisplay.innerText = formatMoney(pot);
-                if (!container) return;
-
-                container.innerHTML = "";
-                const prizesWon = this.roomData.prizesWon || {};
-
-                PRIZE_TYPES.forEach(prize => {
-                    const wonInfo = prizesWon[prize.id];
-                    const prizeAmount = pot * prize.share;
-                    const btn = document.createElement('button');
-
-                    if (wonInfo) {
-                        btn.disabled = true;
-                        btn.className = "p-1.5 md:p-2 rounded-xl border border-emerald-500/40 bg-emerald-950/60 text-left flex flex-col justify-between opacity-90";
-                        btn.innerHTML = `
-                            <div class="flex items-center justify-between w-full">
-                                <span class="text-[10px] md:text-xs font-extrabold uppercase text-emerald-300">${prize.label}</span>
-                                <i class="fa-solid fa-check-circle text-emerald-400 text-xs"></i>
-                            </div>
-                            <span class="text-[10px] font-bold text-white truncate w-full">${wonInfo.playerName}</span>
-                            <span class="text-[10px] font-mono text-emerald-400">${formatMoney(wonInfo.amount)}</span>
-                        `;
-                    } else {
-                        const isAutoQualified = this.autoMarkMode && this.isQualifiedForPrize(prize.id);
-                        btn.onclick = () => this.claimPrize(prize.id);
-                        btn.className = isAutoQualified
-                            ? "prize-ready p-1.5 md:p-2 rounded-xl border-2 border-amber-400 text-left flex flex-col justify-between transition active:scale-95 cursor-pointer"
-                            : "p-1.5 md:p-2 rounded-xl border border-slate-700 bg-slate-800/80 hover:border-amber-500 hover:bg-slate-800 text-left flex flex-col justify-between transition active:scale-95 cursor-pointer";
-                        btn.innerHTML = `
-                            <div class="flex items-center justify-between w-full">
-                                <span class="text-[10px] md:text-xs font-extrabold uppercase ${isAutoQualified ? 'text-white' : 'text-amber-300'}">${prize.label}</span>
-                                ${isAutoQualified ? '<span class="text-[9px] bg-amber-400 text-slate-950 font-black px-1 rounded animate-bounce">PRONTO!</span>' : ''}
-                            </div>
-                            <span class="text-xs md:text-sm font-black text-white">${formatMoney(prizeAmount)}</span>
-                            <span class="text-[9px] ${isAutoQualified ? 'text-amber-200 font-bold' : 'text-slate-400'} uppercase tracking-wider">${isAutoQualified ? 'Clicca per ritirare!' : 'Riscuoti'}</span>
-                        `;
-                    }
-
-                    container.appendChild(btn);
+                if (!this.isHost) return;
+                const fakeId = 'sim-' + Math.random().toString(36).substring(2, 6);
+                this.handleHostMessage(null, {
+                    type: 'JOIN_REQUEST',
+                    userId: fakeId,
+                    name: 'Zia Rosa (Test)'
                 });
             }
 
@@ -1179,210 +1161,167 @@
                 container.innerHTML = "";
 
                 for (let s = 0; s < 6; s++) {
-                    const cardEl = document.createElement('div');
-                    cardEl.className = "glass-panel p-2.5 rounded-xl border border-slate-800 bg-slate-900/60 shadow-lg";
-
-                    let html = `<div class="text-[10px] uppercase font-bold text-amber-400 mb-1.5 flex justify-between items-center border-b border-slate-800 pb-1">
-                                    <span>Scheda ${s + 1}</span>
-                                    <span class="text-slate-500 font-mono">1-90</span>
-                                </div>
-                                <div class="grid grid-cols-5 gap-1">`;
-
-                    for (let n = 1; n <= 15; n++) {
-                        const numVal = s * 15 + n;
-                        html += `
-                            <div id="tab-num-${numVal}" class="tombola-number aspect-square rounded-lg border border-slate-700/60 bg-slate-800/80 flex flex-col items-center justify-center cursor-pointer text-slate-200 hover:border-amber-500/50">
-                                <span class="font-extrabold text-sm font-fun">${numVal}</span>
-                            </div>
-                        `;
+                    const colStart = (s % 2) * 5 + 1;
+                    const rowBlock = Math.floor(s / 2) * 30;
+                    const card = document.createElement('div');
+                    card.className = "glass-panel p-2 rounded-xl border border-slate-700/80";
+                    let html = `<div class="grid grid-cols-5 gap-1">`;
+                    for (let r = 0; r < 3; r++) {
+                        for (let c = 0; c < 5; c++) {
+                            const num = rowBlock + r * 10 + colStart + c;
+                            html += `<div id="tab-num-${num}" class="tombola-number h-8 flex items-center justify-center rounded-lg bg-slate-900/90 border border-slate-800 text-xs font-bold text-slate-300">${num}</div>`;
+                        }
                     }
-
                     html += `</div>`;
-                    cardEl.innerHTML = html;
-                    container.appendChild(cardEl);
+                    card.innerHTML = html;
+                    container.appendChild(card);
                 }
             }
 
             updateTabelloneUI() {
-                for (let i = 1; i <= 90; i++) {
-                    const el = document.getElementById(`tab-num-${i}`);
+                for (let n = 1; n <= 90; n++) {
+                    const el = document.getElementById(`tab-num-${n}`);
                     if (el) {
-                        if (this.extractedNumbers.includes(i)) {
-                            el.classList.add('extracted');
-                        } else {
-                            el.classList.remove('extracted');
-                        }
+                        if (this.extractedNumbers.includes(n)) el.classList.add('extracted');
+                        else el.classList.remove('extracted');
                     }
                 }
             }
 
             updateBallDisplay(num) {
                 const ball = document.getElementById('display-drawn-ball');
-                const smorfiaEl = document.getElementById('display-smorfia');
-                if (ball) ball.innerText = num || "--";
-                if (smorfiaEl) smorfiaEl.innerText = num ? `${num} - ${SMORFIA[num] || ''}` : "In attesa dell'estrazione...";
+                const smorfia = document.getElementById('display-smorfia');
+                if (!ball || !smorfia) return;
+                if (!num) {
+                    ball.innerText = '--';
+                    smorfia.innerText = "In attesa dell'estrazione...";
+                } else {
+                    ball.innerText = num;
+                    smorfia.innerText = SMORFIA[num] || '';
+                }
             }
 
             updateLastFiveUI() {
                 const container = document.getElementById('last-five-container');
                 if (!container) return;
-
-                if (this.extractedNumbers.length === 0) {
+                const lastFive = this.extractedNumbers.slice(-5).reverse();
+                if (lastFive.length === 0) {
                     container.innerHTML = `<span class="text-xs text-slate-500 italic">Nessun numero</span>`;
                     return;
                 }
-
-                const lastFive = this.extractedNumbers.slice(-5).reverse();
-                container.innerHTML = "";
-
-                lastFive.forEach((num, idx) => {
-                    const pill = document.createElement('div');
-                    if (idx === 0) {
-                        pill.className = "w-8 h-8 rounded-full bg-gradient-to-br from-red-500 to-amber-600 text-white font-black text-xs flex items-center justify-center border border-amber-300 shadow-md";
-                    } else {
-                        pill.className = "w-7 h-7 rounded-full bg-slate-800 text-slate-300 font-bold text-xs flex items-center justify-center border border-slate-600";
-                    }
-                    pill.innerText = num;
-                    container.appendChild(pill);
-                });
+                container.innerHTML = lastFive.map(n => `
+                    <div class="w-8 h-8 rounded-full bg-slate-900 border border-amber-500/50 text-amber-300 text-xs font-black flex items-center justify-center shadow">${n}</div>
+                `).join('');
             }
 
-            async buyTickets(count) {
-                const totalCost = count * this.ticketCost;
+            renderPrizeList() {
+                const potEl = document.getElementById('display-total-pot');
+                const container = document.getElementById('prize-list-container');
+                if (potEl) potEl.innerText = formatMoney(this.roomData.totalPot || 0);
+                if (!container) return;
+
+                const pot = this.roomData.totalPot || 0;
+                const won = this.roomData.prizesWon || {};
+                container.innerHTML = PRIZE_TYPES.map(p => {
+                    const isWon = !!won[p.id];
+                    const ready = !isWon && this.isQualifiedForPrize(p.id);
+                    const amount = formatMoney(pot * p.share);
+                    return `
+                        <button onclick="tombolaApp.claimPrize('${p.id}')" ${isWon ? 'disabled' : ''}
+                                class="p-2 rounded-xl border text-center transition ${isWon ? 'bg-slate-900/60 border-slate-800 text-slate-500' : (ready ? 'prize-ready text-white' : 'bg-slate-900/80 border-slate-700 hover:border-amber-500/50 text-slate-200')}">
+                            <div class="text-[10px] font-bold uppercase truncate">${p.label}</div>
+                            <div class="text-xs font-black ${isWon ? 'text-slate-500 line-through' : 'text-emerald-400'}">${amount}</div>
+                            ${isWon ? `<div class="text-[9px] text-amber-400 truncate">${won[p.id].playerName}</div>` : ''}
+                        </button>
+                    `;
+                }).join('');
+            }
+
+            buyTickets(count) {
+                const totalCost = this.ticketCost * count;
                 if (this.balance < totalCost) {
-                    await this.showModal({ title: "Saldo Insufficiente", text: `Servono ${formatMoney(totalCost)} per acquistare ${count} cartelle.`, icon: "fa-wallet" });
+                    this.showModal({ title: "Saldo Insufficiente", text: `Ti servono ${formatMoney(totalCost)} per acquistare ${count} cartella/e.`, icon: "fa-wallet" });
                     return;
                 }
-
                 this.balance -= totalCost;
                 document.getElementById('player-balance-tag').innerText = formatMoney(this.balance);
-
                 for (let i = 0; i < count; i++) {
                     this.myTickets.push(generateRandomTicket());
                     this.ticketMarkedSets.push(new Set());
                 }
-
                 document.getElementById('my-cards-count').innerText = this.myTickets.length;
-                this.renderMyTicketsUI();
                 this.updateRoomPot(totalCost);
+                this.renderMyTicketsUI();
             }
 
-            async buyTabelloneSheet() {
-                const totalCost = 6 * this.ticketCost;
-                if (this.balance < totalCost) {
-                    await this.showModal({ title: "Saldo Insufficiente", text: `Servono ${formatMoney(totalCost)} per acquistare l'intero tabellone.`, icon: "fa-wallet" });
-                    return;
-                }
-
-                this.balance -= totalCost;
-                document.getElementById('player-balance-tag').innerText = formatMoney(this.balance);
-
-                for (let i = 0; i < 6; i++) {
-                    this.myTickets.push(generateRandomTicket());
-                    this.ticketMarkedSets.push(new Set());
-                }
-
-                document.getElementById('my-cards-count').innerText = this.myTickets.length;
-                this.renderMyTicketsUI();
-                this.updateRoomPot(totalCost);
-                await this.showModal({ title: "Acquisto Completato", text: "Hai acquistato l'intero tabellone (6 cartelle)!", icon: "fa-check-circle" });
+            buyTabelloneSheet() {
+                this.buyTickets(6);
             }
 
             renderMyTicketsUI() {
                 const container = document.getElementById('my-cards-container');
-                const emptyMsg = document.getElementById('no-cards-msg');
+                const noMsg = document.getElementById('no-cards-msg');
+                if (!container || !noMsg) return;
 
                 if (this.myTickets.length === 0) {
-                    emptyMsg.classList.remove('hidden');
                     container.innerHTML = "";
+                    noMsg.classList.remove('hidden');
                     return;
                 }
 
-                emptyMsg.classList.add('hidden');
-                container.innerHTML = "";
-
-                this.myTickets.forEach((tkt, idx) => {
-                    if (!this.ticketMarkedSets[idx]) {
-                        this.ticketMarkedSets[idx] = new Set();
-                    }
-                    const cardEl = document.createElement('div');
-                    cardEl.className = "glass-panel p-3 rounded-2xl border border-slate-700 space-y-2 bg-slate-900/80";
-
-                    let html = `<div class="flex justify-between items-center text-xs font-bold border-b border-slate-800 pb-1.5 text-amber-300">
-                                    <span>Cartella #${idx + 1}</span>
-                                    <span class="text-slate-400 font-mono text-[10px]">Giocatore</span>
-                                </div>
-                                <div class="grid grid-cols-9 gap-1 text-center font-bold">`;
-
+                noMsg.classList.add('hidden');
+                container.innerHTML = this.myTickets.map((grid, idx) => {
+                    const activeSet = (this.autoMarkMode || this.syncManualMarks)
+                        ? this.markedNumbers
+                        : (this.ticketMarkedSets[idx] || new Set());
+                    let rowsHtml = '';
                     for (let r = 0; r < 3; r++) {
+                        rowsHtml += `<div class="grid grid-cols-9 gap-1">`;
                         for (let c = 0; c < 9; c++) {
-                            const val = tkt[r][c];
-                            if (val) {
-                                const isMarked = (this.autoMarkMode || this.syncManualMarks)
-                                    ? this.markedNumbers.has(val)
-                                    : this.ticketMarkedSets[idx].has(val);
-                                const isExtracted = this.extractedNumbers.includes(val);
-                                const hintClass = (this.autoMarkMode && isExtracted) ? 'border-amber-400/80 text-amber-300 animate-pulse' : '';
-                                const markedClass = isMarked ? 'marked' : hintClass;
-
-                                html += `
-                                    <div onclick="tombolaApp.toggleMarkNumber(${val}, ${idx})" class="card-number ${markedClass} aspect-square rounded-lg border border-slate-700 bg-slate-800 flex items-center justify-center cursor-pointer text-xs transition transform hover:scale-105">
-                                        ${val}
-                                    </div>
-                                `;
+                            const val = grid[r][c];
+                            if (!val) {
+                                rowsHtml += `<div class="h-9 rounded-lg bg-slate-950/50 border border-slate-800/50"></div>`;
                             } else {
-                                html += `<div class="aspect-square rounded-lg bg-slate-950/40 border border-slate-900"></div>`;
+                                const isMarked = activeSet.has(val);
+                                rowsHtml += `<button onclick="tombolaApp.toggleMarkNumber(${val}, ${idx})" class="card-number h-9 rounded-lg border text-xs font-black transition ${isMarked ? 'marked' : 'bg-slate-900 border-slate-700 text-slate-200 hover:border-amber-500/60'}">${val}</button>`;
                             }
                         }
+                        rowsHtml += `</div>`;
                     }
-
-                    html += `</div>`;
-                    cardEl.innerHTML = html;
-                    container.appendChild(cardEl);
-                });
+                    return `
+                        <div class="glass-panel p-3 rounded-2xl border border-slate-700 space-y-2">
+                            <div class="text-xs font-bold text-slate-400">Cartella #${idx + 1}</div>
+                            <div class="space-y-1">${rowsHtml}</div>
+                        </div>
+                    `;
+                }).join('');
             }
 
             toggleMarkMode() {
                 this.autoMarkMode = !this.autoMarkMode;
                 const btn = document.getElementById('btn-toggle-mark-mode');
                 const syncBtn = document.getElementById('btn-toggle-sync-marks');
-
                 if (this.autoMarkMode) {
                     btn.className = "px-2.5 py-1 rounded-lg bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600/30 text-xs font-bold flex items-center gap-1.5 transition";
                     btn.innerHTML = `<i class="fa-solid fa-wand-magic-sparkles"></i> <span id="mark-mode-label">Segnatura: Auto</span>`;
                     if (syncBtn) syncBtn.classList.add('hidden');
                     this.checkAutoMarkMyTickets();
-                    this.renderPrizeList();
                 } else {
                     btn.className = "px-2.5 py-1 rounded-lg bg-amber-600/20 border border-amber-500/40 text-amber-300 hover:bg-amber-600/30 text-xs font-bold flex items-center gap-1.5 transition";
                     btn.innerHTML = `<i class="fa-solid fa-hand-pointer"></i> <span id="mark-mode-label">Segnatura: Manuale</span>`;
                     if (syncBtn) syncBtn.classList.remove('hidden');
-                    this.renderMyTicketsUI();
-                    this.renderPrizeList();
                 }
+                this.renderMyTicketsUI();
             }
 
             toggleSyncManualMarks() {
                 this.syncManualMarks = !this.syncManualMarks;
                 const btn = document.getElementById('btn-toggle-sync-marks');
                 if (!btn) return;
-
                 if (this.syncManualMarks) {
-                    this.ticketMarkedSets.forEach(s => s.forEach(num => this.markedNumbers.add(num)));
                     btn.className = "px-2.5 py-1 rounded-lg bg-sky-600/20 border border-sky-500/40 text-sky-300 hover:bg-sky-600/30 text-xs font-bold flex items-center gap-1.5 transition";
                     btn.innerHTML = `<i class="fa-solid fa-copy"></i> <span id="sync-marks-label">Tutte le Cartelle</span>`;
                 } else {
-                    this.myTickets.forEach((tkt, idx) => {
-                        this.ticketMarkedSets[idx] = new Set();
-                        for (let r = 0; r < 3; r++) {
-                            for (let c = 0; c < 9; c++) {
-                                const val = tkt[r][c];
-                                if (val && this.markedNumbers.has(val)) {
-                                    this.ticketMarkedSets[idx].add(val);
-                                }
-                            }
-                        }
-                    });
                     btn.className = "px-2.5 py-1 rounded-lg bg-purple-600/20 border border-purple-500/40 text-purple-300 hover:bg-purple-600/30 text-xs font-bold flex items-center gap-1.5 transition";
                     btn.innerHTML = `<i class="fa-solid fa-square-check"></i> <span id="sync-marks-label">Singola Cartella</span>`;
                 }
