@@ -1408,6 +1408,129 @@
                 this.renderMyTicketsUI();
             }
 
+            switchMainTab(tabName) {
+                const viewTabellone = document.getElementById('view-tabellone');
+                const viewMyCards = document.getElementById('view-my-cards');
+                const btnTabellone = document.getElementById('tab-btn-tabellone');
+                const btnMyCards = document.getElementById('tab-btn-my-cards');
+
+                if (tabName === 'tabellone') {
+                    viewTabellone.classList.remove('hidden');
+                    viewMyCards.classList.add('hidden');
+                    btnTabellone.className = "pb-2.5 text-sm font-bold border-b-2 border-red-500 text-red-400 flex items-center gap-2";
+                    btnMyCards.className = "pb-2.5 text-sm font-bold border-b-2 border-transparent text-slate-400 hover:text-slate-200 flex items-center gap-2";
+                } else {
+                    viewTabellone.classList.add('hidden');
+                    viewMyCards.classList.remove('hidden');
+                    btnMyCards.className = "pb-2.5 text-sm font-bold border-b-2 border-red-500 text-red-400 flex items-center gap-2";
+                    btnTabellone.className = "pb-2.5 text-sm font-bold border-b-2 border-transparent text-slate-400 hover:text-slate-200 flex items-center gap-2";
+                }
+            }
+
+            checkTicketProgress(ticket, ticketIdx = 0) {
+                let maxRowMarked = 0;
+                let totalMarked = 0;
+                const activeSet = (this.autoMarkMode || this.syncManualMarks)
+                    ? this.markedNumbers
+                    : (this.ticketMarkedSets[ticketIdx] || new Set());
+
+                for (let r = 0; r < 3; r++) {
+                    let rowCount = 0;
+                    for (let c = 0; c < 9; c++) {
+                        const val = ticket[r][c];
+                        if (val && activeSet.has(val)) {
+                            rowCount++;
+                            totalMarked++;
+                        }
+                    }
+                    if (rowCount > maxRowMarked) {
+                        maxRowMarked = rowCount;
+                    }
+                }
+
+                return { maxRowMarked, totalMarked };
+            }
+
+            updateRoomPot(potAddition) {
+                if (this.isHost) {
+                    this.roomData.totalPot = (this.roomData.totalPot || 0) + potAddition;
+                    if (this.roomData.players[this.userId]) {
+                        this.roomData.players[this.userId].balance = this.balance;
+                    }
+                    this.broadcastState();
+                } else {
+                    const payload = {
+                        type: 'UPDATE_POT_AND_PLAYER',
+                        userId: this.userId,
+                        balance: this.balance,
+                        potAddition
+                    };
+                    if (this.hostConn && this.hostConn.open) this.hostConn.send(payload);
+                    if (this.bc) this.bc.postMessage(payload);
+                }
+            }
+
+            syncPlayerState() {
+                if (this.isHost) {
+                    if (this.roomData.players[this.userId]) {
+                        this.roomData.players[this.userId].balance = this.balance;
+                    }
+                    this.broadcastState();
+                } else {
+                    const payload = {
+                        type: 'UPDATE_POT_AND_PLAYER',
+                        userId: this.userId,
+                        balance: this.balance,
+                        potAddition: 0
+                    };
+                    if (this.hostConn && this.hostConn.open) this.hostConn.send(payload);
+                    if (this.bc) this.bc.postMessage(payload);
+                }
+            }
+
+            async drawNextNumber() {
+                if (!this.isHost) return;
+
+                if (this.extractedNumbers.length >= 90) {
+                    this.stopAutoDraw();
+                    await this.showModal({ title: "Partita Terminata", text: "Tutti i 90 numeri della Tombola sono stati estratti!", icon: "fa-flag-checkered" });
+                    return;
+                }
+
+                let nextNum;
+                do {
+                    nextNum = Math.floor(Math.random() * 90) + 1;
+                } while (this.extractedNumbers.includes(nextNum));
+
+                this.extractedNumbers.push(nextNum);
+                this.roomData.extractedNumbers = this.extractedNumbers;
+
+                this.updateTabelloneUI();
+                this.updateLastFiveUI();
+                this.updateBallDisplay(nextNum);
+                this.checkAutoMarkMyTickets();
+                this.broadcastState();
+
+                if (this.speechEnabled) {
+                    this.speakNumber(nextNum);
+                }
+            }
+
+            toggleAutoDraw() {
+                const btn = document.getElementById('btn-draw-auto');
+                if (this.autoIntervalId) {
+                    this.stopAutoDraw();
+                } else {
+                    this.drawNextNumber();
+                    this.autoIntervalId = setInterval(() => this.drawNextNumber(), this.autoSpeed);
+                    if (btn) {
+                        btn.innerHTML = `<i class="fa-solid fa-pause"></i> Pausa`;
+                        btn.classList.remove('bg-slate-800', 'text-amber-400');
+                        btn.classList.add('bg-amber-600', 'text-white');
+                    }
+                }
+            }
+
             isQualifiedForPrize(prizeId) {
                 if (this.myTickets.length === 0) return false;
                 let qualified = false;
